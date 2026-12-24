@@ -164,7 +164,7 @@ check cares about, so a maintainer removing it re-runs the check immediately
 and unblocks the merge, without re-running the (slow) ABI build/dump/compare
 pipeline just to notice a label changed. The label name isn't configurable
 here -- it's hardcoded to `needs-review` to match the labels
-`pre-merge-verdict.yml` applies, so there's no way for the two to drift out of sync.
+`pre-merge-checks.yml` applies, so there's no way for the two to drift out of sync.
 
 ## Layout
 
