@@ -39,7 +39,7 @@ fi
 export GITHUB_WORKSPACE
 
 echo "Building the ABI toolchain image"
-timeout 900 docker build --progress=plain -t "$IMAGE" --build-arg "BASE_IMAGE=${ABI_BASE_IMAGE:-ubuntu:22.04}" "$ACTION_DIR" >&2 || exit 2
+timeout 600 docker build --progress=plain -t "$IMAGE" --build-arg "BASE_IMAGE=${ABI_BASE_IMAGE:-ubuntu:22.04}" "$ACTION_DIR" >&2 || exit 2
 
 SUMMARY_MOUNT=()
 SUMMARY_ENV=()
