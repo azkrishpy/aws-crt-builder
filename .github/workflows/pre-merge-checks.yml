@@ -60,6 +60,7 @@ jobs:
           RESULT=none
           REST="${DESC#"ABI against ${BASE_REF}: "}"
           [[ "$REST" != "$DESC" ]] && RESULT="${REST%%;*}"
+          [[ "$RESULT" =~ ^(patch|minor|needs-review|error)$ ]] || RESULT=none
           RUN=false
           [[ "$RESULT" == "none" || ( "$RESULT" == "error" && "$RUN_ATTEMPT" -gt 1 ) ]] && RUN=true
           echo "ABI result for ${HEAD_SHA} vs ${BASE_REF}: ${RESULT}; run the ABI check: ${RUN}"
@@ -144,11 +145,13 @@ jobs:
         env:
           RESULTS: ${{ toJSON(needs) }}
           PR: ${{ github.event.pull_request.number }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
         run: |
           mkdir -p "${RUNNER_TEMP}/results"
-          jq -n --argjson pr "$PR" --argjson needs "$RESULTS" '{pr: $pr, needs: $needs}' > "${RUNNER_TEMP}/results/results.json"
+          jq -n --argjson pr "$PR" --arg base "$BASE_REF" --argjson needs "$RESULTS" '{pr: $pr, base: $base, needs: $needs}' > "${RUNNER_TEMP}/results/results.json"
 
       - uses: actions/upload-artifact@v4
         with:
           name: pre-merge-results
           path: ${{ runner.temp }}/results/results.json
+          overwrite: true

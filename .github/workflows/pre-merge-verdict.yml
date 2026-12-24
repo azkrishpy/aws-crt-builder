@@ -52,17 +52,20 @@ jobs:
           PR="$(jq -r '.pr' "$F")"
           [[ "$PR" =~ ^[0-9]+$ ]] || { echo "::error::bad pull request number"; exit 1; }
           read -r PR_SHA BASE_REF < <(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json headRefOid,baseRefName -q '"\(.headRefOid) \(.baseRefName)"')
+          RUN_BASE="$(jq -r '.base // ""' "$F")"
           [[ "$PR_SHA" == "$HEAD_SHA" ]] || { echo "::notice::#${PR} is at ${PR_SHA}, not ${HEAD_SHA}"; }
           TITLE="$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json title -q .title)"
           RESULTS="$(jq -c '.needs | with_entries(select(.key == "plan" or .key == "abi" or .key == "changelog"))
             | map_values({result: (if (.result | IN("success","failure","cancelled","skipped")) then .result else "failure" end),
                           outputs: {label: ((.outputs.label // "") | if IN("patch","minor","needs-review","") then . else "" end)}})' "$F")"
-          # A fork PR that edits workflows could have forged the results. The files API
-          # lists at most 3000 files, so a larger PR is treated the same way.
+          # A fork PR that edits workflows could have forged the results, and one that
+          # edits build files runs its own code in the ABI build. The files API lists at
+          # most 3000 files, so a larger PR is treated the same way.
           if [[ "$FORK" == "true" ]]; then
             COUNT="$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json changedFiles -q .changedFiles)"
-            if [[ "$COUNT" -gt 3000 ]] || gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls/${PR}/files?per_page=100" --jq '.[].filename' | grep -q '^\.github/'; then
-              echo "::warning::#${PR} edits .github/ from a fork, or is too large to check; treating the ABI result as needs-review"
+            if [[ "$COUNT" -gt 3000 ]] || gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls/${PR}/files?per_page=100" --jq '.[] | .filename, (.previous_filename // empty)' \
+                 | grep -qE '^\.github/|(^|/)CMakeLists\.txt$|\.cmake$|^cmake/|^builder\.json$|^\.builder/'; then
+              echo "::warning::#${PR} edits workflows or build files from a fork, or is too large to check; treating the ABI result as needs-review"
               RESULTS="$(jq -c '.abi = {result: "success", outputs: {label: "needs-review"}}' <<< "$RESULTS")"
             fi
           fi
@@ -70,6 +73,7 @@ jobs:
           {
             echo "PR=${PR}"
             echo "BASE_REF=${BASE_REF}"
+            echo "RUN_BASE=${RUN_BASE}"
             echo "RESULTS=${RESULTS}"
             echo "TITLE<<${EOF_MARK}"
             echo "$TITLE"
@@ -81,9 +85,9 @@ jobs:
         run: |
           set -uo pipefail
           CURRENT="$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json headRefOid,baseRefName -q '"\(.headRefOid) \(.baseRefName)"')" || exit 1
-          if [[ "$CURRENT" != "$HEAD_SHA $BASE_REF" ]]; then
+          if [[ "$CURRENT" != "$HEAD_SHA $BASE_REF" || "$RUN_BASE" != "$BASE_REF" ]]; then
             echo "stale=true" >> "$GITHUB_OUTPUT"
-            echo "::notice::#${PR} is now at ${CURRENT}; this run is for ${HEAD_SHA} ${BASE_REF} and writes nothing"
+            echo "::notice::#${PR} is now at ${CURRENT}; this run is for ${HEAD_SHA} ${RUN_BASE} and writes nothing"
           else
             echo "stale=false" >> "$GITHUB_OUTPUT"
           fi
@@ -139,14 +143,26 @@ jobs:
           # patch or minor over an ABI error is a maintainer override.
           OVERRIDE=false
           [[ "$RESULT" == "error" ]] && grep -qxiE 'patch|minor' <<< "$LABELS" && ! grep -qxiF needs-review <<< "$LABELS" && OVERRIDE=true
+          VERDICT_LABELS="$(grep -ciE '^(patch|minor|needs-review)$' <<< "$LABELS" || true)"
+          # The status is per commit, so another open PR at this head must not share it.
+          SHARED_OK=true
+          # commits/<sha>/pulls misses fork heads, so search instead.
+          OTHERS="$(gh pr list --repo "$GITHUB_REPOSITORY" --state open --search "$HEAD_SHA" --json number,headRefOid \
+                      --jq "[.[] | select(.headRefOid == \"${HEAD_SHA}\" and .number != ${PR})] | length")" || SHARED_OK=false
           FAILED="$(jq -r --argjson ov "$OVERRIDE" 'to_entries | map(select((.value.result == "failure" or .value.result == "cancelled") and ($ov == false or .key != "abi"))) | map(.key + "=" + .value.result) | join(", ")' <<< "$RESULTS")"
           STEPS_FAILED="$(jq -r 'to_entries | map(select(.value.outcome == "failure") | .key) | join(", ")' <<< "$STEPS")"
           if [[ -n "$STEPS_FAILED" ]]; then
             STATE=failure; REASON="verdict step(s) failed: ${STEPS_FAILED}; re-run failed jobs"
           elif [[ "$RECORD_OK" != "true" ]]; then
             STATE=failure; REASON="could not read the ABI result for this commit; re-run failed jobs"
-          elif [[ "$LABELS_OK" != "true" ]]; then
-            STATE=failure; REASON="could not read the labels on #${PR}"
+          elif [[ "$LABELS_OK" != "true" || "$SHARED_OK" != "true" ]]; then
+            STATE=failure; REASON="could not read the labels or pull requests for #${PR}; re-run failed jobs"
+          elif [[ "$OTHERS" != "0" ]]; then
+            STATE=failure; REASON="another open pull request has this head commit; close it or push a new commit"
+          elif [[ "$VERDICT_LABELS" -gt 1 ]]; then
+            STATE=failure; REASON="more than one of patch, minor and needs-review: keep exactly one"
+          elif [[ "$RESULT" == "minor" ]] && grep -qxiF patch <<< "$LABELS"; then
+            STATE=failure; REASON="the ABI check found a minor change: the label must be minor, not patch"
           elif [[ "$TITLE" =~ ^chore(\([^\)]+\))?!?: ]] && grep -qxiE 'minor|needs-review' <<< "$LABELS"; then
             STATE=failure; REASON="titled chore but the ABI check found a possible break: retitle it change, feat or fix and add a fragment"
           elif [[ -n "$FAILED" ]]; then
