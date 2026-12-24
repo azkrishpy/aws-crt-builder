@@ -1,5 +1,6 @@
 # Posts the pre-merge verdict for a run of pre-merge-checks.yml: replaces the ABI label
-# and posts `pre-merge/abi-verdict` and `pre-merge/verdict`. It runs from the default
+# and posts `pre-merge/verdict`, whose description starts with the ABI result for the
+# commit ("ABI against <base>: <result>; <reason>"). It runs from the default
 # branch with a write token, so it works for fork PRs. Caller, beside the Checks caller:
 #
 #   name: Pre-merge verdict
@@ -24,6 +25,8 @@ jobs:
     if: ${{ github.event.workflow_run.event == 'pull_request' && contains(fromJSON('["success", "failure"]'), github.event.workflow_run.conclusion) }}
     runs-on: ${{ inputs.runs-on }}
     timeout-minutes: 10
+    concurrency:
+      group: pre-merge-verdict-${{ github.repository }}-${{ github.event.workflow_run.head_sha }}
     permissions:
       actions: read
       pull-requests: write
@@ -54,18 +57,23 @@ jobs:
           RESULTS="$(jq -c '.needs | with_entries(select(.key == "plan" or .key == "abi" or .key == "changelog"))
             | map_values({result: (if (.result | IN("success","failure","cancelled","skipped")) then .result else "failure" end),
                           outputs: {label: ((.outputs.label // "") | if IN("patch","minor","needs-review","") then . else "" end)}})' "$F")"
-          # A fork PR that edits workflows could have forged the results.
-          if [[ "$FORK" == "true" ]] && gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls/${PR}/files?per_page=100" --jq '.[].filename' | grep -q '^\.github/'; then
-            echo "::warning::#${PR} edits .github/ from a fork; treating the ABI result as needs-review"
-            RESULTS="$(jq -c '.abi = {result: "success", outputs: {label: "needs-review"}}' <<< "$RESULTS")"
+          # A fork PR that edits workflows could have forged the results. The files API
+          # lists at most 3000 files, so a larger PR is treated the same way.
+          if [[ "$FORK" == "true" ]]; then
+            COUNT="$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json changedFiles -q .changedFiles)"
+            if [[ "$COUNT" -gt 3000 ]] || gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls/${PR}/files?per_page=100" --jq '.[].filename' | grep -q '^\.github/'; then
+              echo "::warning::#${PR} edits .github/ from a fork, or is too large to check; treating the ABI result as needs-review"
+              RESULTS="$(jq -c '.abi = {result: "success", outputs: {label: "needs-review"}}' <<< "$RESULTS")"
+            fi
           fi
+          EOF_MARK="EOF_$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
           {
             echo "PR=${PR}"
             echo "BASE_REF=${BASE_REF}"
             echo "RESULTS=${RESULTS}"
-            echo "TITLE<<__TITLE_EOF__"
+            echo "TITLE<<${EOF_MARK}"
             echo "$TITLE"
-            echo "__TITLE_EOF__"
+            echo "${EOF_MARK}"
           } >> "$GITHUB_ENV"
 
       - name: Check the pull request head
@@ -93,8 +101,11 @@ jobs:
           elif [[ "$ABI_RESULT" == "success" || "$ABI_RESULT" == "failure" ]]; then FRESH=error; fi
           PREV=none
           DESC="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/status" \
-                    --jq '.statuses[] | select(.context == "pre-merge/abi-verdict") | .description')" || exit 1
-          [[ "$DESC" == "ABI against ${BASE_REF}: "* ]] && PREV="${DESC##*: }"
+                    --jq '.statuses[] | select(.context == "pre-merge/verdict") | .description')" || exit 1
+          REST="${DESC#"ABI against ${BASE_REF}: "}"
+          [[ "$REST" != "$DESC" ]] && PREV="${REST%%;*}"
+          [[ "$PREV" =~ ^(patch|minor|needs-review|error|none)$ ]] || PREV=none
+          echo "prev=${PREV}" >> "$GITHUB_OUTPUT"
           if [[ "$FRESH" == "none" || "$FRESH" == "$PREV" ]]; then
             echo "apply=false" >> "$GITHUB_OUTPUT"
             exit 0
@@ -111,31 +122,18 @@ jobs:
           pr: ${{ env.PR }}
           label: ${{ steps.plan.outputs.verdict }}
 
-      - name: Record the ABI result for this commit
-        id: record
-        if: ${{ steps.replace.outcome == 'success' }}
-        env:
-          RECORD: ${{ steps.plan.outputs.record }}
-        run: |
-          gh api --method POST "repos/${GITHUB_REPOSITORY}/statuses/${HEAD_SHA}" \
-            -f state=success -f context=pre-merge/abi-verdict -f "description=ABI against ${BASE_REF}: ${RECORD}" > /dev/null
-
       - name: Publish the verdict
         if: ${{ !cancelled() && steps.head.outputs.stale != 'true' }}
         env:
           STEPS: ${{ toJSON(steps) }}
-          RECORDED_NOW: ${{ steps.record.outcome == 'success' && steps.plan.outputs.record || '' }}
+          # A result is recorded only once its label is in place, so a failed replace
+          # is retried on the next run.
+          RESULT: ${{ steps.replace.outcome == 'success' && steps.plan.outputs.record || steps.plan.outputs.prev || '' }}
         run: |
           set -uo pipefail
           shopt -s nocasematch
-          # A status posted moments ago may not read back yet.
-          RESULT="${RECORDED_NOW:-none}"
           RECORD_OK=true
-          if [[ "$RESULT" == "none" ]]; then
-            DESC="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/status" \
-                      --jq '.statuses[] | select(.context == "pre-merge/abi-verdict") | .description')" || RECORD_OK=false
-            [[ "$DESC" == "ABI against ${BASE_REF}: "* ]] && RESULT="${DESC##*: }"
-          fi
+          [[ -n "$RESULT" ]] || { RECORD_OK=false; RESULT=none; }
           LABELS_OK=true
           LABELS="$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json labels -q '.labels[].name')" || LABELS_OK=false
           # patch or minor over an ABI error is a maintainer override.
@@ -165,7 +163,8 @@ jobs:
           else
             STATE=failure; REASON="no patch or minor label: a maintainer removed the verdict; add patch or minor"
           fi
+          DESC="ABI against ${BASE_REF}: ${RESULT}; ${REASON}"
           gh api --method POST "repos/${GITHUB_REPOSITORY}/statuses/${HEAD_SHA}" \
-            -f "state=${STATE}" -f "context=pre-merge/verdict" -f "description=${REASON:0:140}" \
+            -f "state=${STATE}" -f "context=pre-merge/verdict" -f "description=${DESC:0:140}" \
             -f "target_url=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" >/dev/null || exit 1
           [[ "$STATE" == "success" ]] || { echo "::error::${REASON}"; exit 1; }
