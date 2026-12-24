@@ -1,5 +1,7 @@
 name: abi-no-creds-test
-on: workflow_dispatch
+on:
+  push:
+    branches: [ci/abi-no-creds-test]
 permissions:
   contents: read
 jobs:
