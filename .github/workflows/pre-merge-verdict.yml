@@ -1,7 +1,8 @@
-# Posts the pre-merge verdict for a run of pre-merge-checks.yml: replaces the ABI label
-# and posts `pre-merge/verdict`, whose description starts with the ABI result for the
-# commit ("ABI against <base>: <result>; <reason>"). It runs from the default
-# branch with a write token, so it works for fork PRs. Caller, beside the Checks caller:
+# Posts the pre-merge verdict for a run of pre-merge-checks.yml: labels the PR with the
+# ABI result through label-pr.yml and posts `pre-merge/verdict`, whose description
+# starts with the ABI result for the commit ("ABI against <base>: <result>; <reason>").
+# It runs from the default branch with a write token, so it works for fork PRs.
+# Caller, beside the Checks caller:
 #
 #   name: Pre-merge verdict
 #   on:
@@ -21,7 +22,7 @@ on:
         default: 'ubuntu-24.04'
 
 jobs:
-  verdict:
+  decide:
     if: ${{ github.event.workflow_run.event == 'pull_request' && contains(fromJSON('["success", "failure"]'), github.event.workflow_run.conclusion) }}
     runs-on: ${{ inputs.runs-on }}
     timeout-minutes: 10
@@ -29,8 +30,15 @@ jobs:
       group: pre-merge-verdict-${{ github.repository }}-${{ github.event.workflow_run.head_sha }}
     permissions:
       actions: read
-      pull-requests: write
-      statuses: write
+      pull-requests: read
+      statuses: read
+    outputs:
+      write: ${{ steps.d.outputs.write }}
+      pr: ${{ steps.d.outputs.pr }}
+      add: ${{ steps.d.outputs.add }}
+      remove: ${{ steps.d.outputs.remove }}
+      state: ${{ steps.d.outputs.state }}
+      desc: ${{ steps.d.outputs.desc }}
     env:
       GH_TOKEN: ${{ github.token }}
       HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
@@ -43,144 +51,129 @@ jobs:
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/results
 
-      # The artifact comes from a run a fork PR controls: keep only known values, and
-      # take everything else from the API.
-      - name: Load the results
+      # The artifact comes from a run a fork PR controls: read only known values from
+      # it, and everything else from the API.
+      - id: d
         run: |
           set -euo pipefail
+          shopt -s nocasematch
           F="${RUNNER_TEMP}/results/results.json"
           PR="$(jq -r '.pr' "$F")"
           [[ "$PR" =~ ^[0-9]+$ ]] || { echo "::error::bad pull request number"; exit 1; }
+          echo "pr=${PR}" >> "$GITHUB_OUTPUT"
           read -r PR_SHA BASE_REF < <(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json headRefOid,baseRefName -q '"\(.headRefOid) \(.baseRefName)"')
-          RUN_BASE="$(jq -r '.base // ""' "$F")"
-          [[ "$PR_SHA" == "$HEAD_SHA" ]] || { echo "::notice::#${PR} is at ${PR_SHA}, not ${HEAD_SHA}"; }
-          TITLE="$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json title -q .title)"
-          RESULTS="$(jq -c '.needs | with_entries(select(.key == "plan" or .key == "abi" or .key == "changelog"))
-            | map_values({result: (if (.result | IN("success","failure","cancelled","skipped")) then .result else "failure" end),
-                          outputs: {label: ((.outputs.label // "") | if IN("patch","minor","needs-review","") then . else "" end)}})' "$F")"
+          if [[ "$PR_SHA $BASE_REF" != "$HEAD_SHA $(jq -r '.base // ""' "$F")" ]]; then
+            echo "::notice::#${PR} is now at ${PR_SHA} ${BASE_REF}; this run is for ${HEAD_SHA} and writes nothing"
+            echo "write=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "write=true" >> "$GITHUB_OUTPUT"
+          result() { jq -r --arg j "$1" '.needs[$j].result // "failure"' "$F"; }
+          ABI="$(result abi)"
+          ABI_LABEL="$(jq -r '.needs.abi.outputs.label // ""' "$F")"
           # A fork PR that edits workflows could have forged the results, and one that
-          # edits build files runs its own code in the ABI build. The files API lists at
-          # most 3000 files, so a larger PR is treated the same way.
+          # edits build files runs its own code in the ABI build. The files API lists
+          # at most 3000 files, so a larger PR is treated the same way.
           if [[ "$FORK" == "true" ]]; then
             COUNT="$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json changedFiles -q .changedFiles)"
             if [[ "$COUNT" -gt 3000 ]] || gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls/${PR}/files?per_page=100" --jq '.[] | .filename, (.previous_filename // empty)' \
                  | grep -qE '^\.github/|(^|/)CMakeLists\.txt$|\.cmake$|^cmake/|^builder\.json$|^\.builder/'; then
               echo "::warning::#${PR} edits workflows or build files from a fork, or is too large to check; treating the ABI result as needs-review"
-              RESULTS="$(jq -c '.abi = {result: "success", outputs: {label: "needs-review"}}' <<< "$RESULTS")"
+              ABI=success ABI_LABEL=needs-review
             fi
           fi
-          EOF_MARK="EOF_$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
-          {
-            echo "PR=${PR}"
-            echo "BASE_REF=${BASE_REF}"
-            echo "RUN_BASE=${RUN_BASE}"
-            echo "RESULTS=${RESULTS}"
-            echo "TITLE<<${EOF_MARK}"
-            echo "$TITLE"
-            echo "${EOF_MARK}"
-          } >> "$GITHUB_ENV"
-
-      - name: Check the pull request head
-        id: head
-        run: |
-          set -uo pipefail
-          CURRENT="$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json headRefOid,baseRefName -q '"\(.headRefOid) \(.baseRefName)"')" || exit 1
-          if [[ "$CURRENT" != "$HEAD_SHA $BASE_REF" || "$RUN_BASE" != "$BASE_REF" ]]; then
-            echo "stale=true" >> "$GITHUB_OUTPUT"
-            echo "::notice::#${PR} is now at ${CURRENT}; this run is for ${HEAD_SHA} ${RUN_BASE} and writes nothing"
-          else
-            echo "stale=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      # Labels change only when the result differs from the recorded one.
-      - name: Plan the label changes
-        id: plan
-        if: ${{ steps.head.outputs.stale != 'true' }}
-        run: |
-          set -uo pipefail
-          ABI_RESULT="$(jq -r '.abi.result' <<< "$RESULTS")"
-          ABI_LABEL="$(jq -r '.abi.outputs.label // ""' <<< "$RESULTS")"
           FRESH=none
-          if [[ "$ABI_RESULT" == "success" && -n "$ABI_LABEL" ]]; then FRESH="$ABI_LABEL"
-          elif [[ "$ABI_RESULT" == "success" || "$ABI_RESULT" == "failure" ]]; then FRESH=error; fi
-          PREV=none
+          [[ "$ABI" == "failure" ]] && FRESH=error
+          [[ "$ABI" == "success" ]] && { [[ "$ABI_LABEL" =~ ^(patch|minor|needs-review)$ ]] && FRESH="$ABI_LABEL" || FRESH=error; }
           DESC="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/status" \
-                    --jq '.statuses[] | select(.context == "pre-merge/verdict") | .description')" || exit 1
+                    --jq '.statuses[] | select(.context == "pre-merge/verdict") | .description')"
           REST="${DESC#"ABI against ${BASE_REF}: "}"
-          [[ "$REST" != "$DESC" ]] && PREV="${REST%%;*}"
-          [[ "$PREV" =~ ^(patch|minor|needs-review|error|none)$ ]] || PREV=none
-          echo "prev=${PREV}" >> "$GITHUB_OUTPUT"
-          if [[ "$FRESH" == "none" || "$FRESH" == "$PREV" ]]; then
-            echo "apply=false" >> "$GITHUB_OUTPUT"
-            exit 0
+          RESULT=none
+          [[ "$REST" != "$DESC" && "${REST%%;*}" =~ ^(patch|minor|needs-review|error)$ ]] && RESULT="${REST%%;*}"
+          LABELS="$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json labels -q '.labels[].name')"
+          # Labels change only when the result differs from the recorded one, so a
+          # maintainer's replacement survives later runs.
+          if [[ "$FRESH" != "none" && "$FRESH" != "$RESULT" ]]; then
+            RESULT="$FRESH"
+            ADD=""; [[ "$FRESH" == "error" ]] || ADD="$FRESH"
+            REMOVE="$(grep -xiE 'patch|minor|needs-review' <<< "$LABELS" | grep -vxiF -- "${ADD:-none}" | paste -sd, || true)"
+            LABELS="$( (grep -vxiE 'patch|minor|needs-review' <<< "$LABELS" || true; echo "$ADD") | sed '/^$/d')"
+            { echo "add=${ADD}"; echo "remove=${REMOVE}"; } >> "$GITHUB_OUTPUT"
           fi
-          VERDICT="$FRESH"
-          [[ "$FRESH" == "error" ]] && VERDICT=""
-          { echo "apply=true"; echo "verdict=${VERDICT}"; echo "record=${FRESH}"; } >> "$GITHUB_OUTPUT"
-
-      - name: Replace the verdict label
-        id: replace
-        if: ${{ steps.plan.outputs.apply == 'true' }}
-        uses: awslabs/aws-crt-builder/.github/actions/label-pr@ci/pre-merge-no-creds
-        with:
-          pr: ${{ env.PR }}
-          label: ${{ steps.plan.outputs.verdict }}
-
-      - name: Publish the verdict
-        if: ${{ !cancelled() && steps.head.outputs.stale != 'true' }}
-        env:
-          STEPS: ${{ toJSON(steps) }}
-          # A result is recorded only once its label is in place, so a failed replace
-          # is retried on the next run.
-          RESULT: ${{ steps.replace.outcome == 'success' && steps.plan.outputs.record || steps.plan.outputs.prev || '' }}
-        run: |
-          set -uo pipefail
-          shopt -s nocasematch
-          RECORD_OK=true
-          [[ -n "$RESULT" ]] || { RECORD_OK=false; RESULT=none; }
-          LABELS_OK=true
-          LABELS="$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json labels -q '.labels[].name')" || LABELS_OK=false
+          TITLE="$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json title -q .title)"
+          OTHERS="$(gh pr list --repo "$GITHUB_REPOSITORY" --state open --search "$HEAD_SHA" --json number,headRefOid \
+                      --jq "[.[] | select(.headRefOid == \"${HEAD_SHA}\" and .number != ${PR})] | length")"
+          COUNT="$(grep -ciE '^(patch|minor|needs-review)$' <<< "$LABELS" || true)"
+          has() { grep -qxiE "$1" <<< "$LABELS"; }
           # patch or minor over an ABI error is a maintainer override.
           OVERRIDE=false
-          [[ "$RESULT" == "error" ]] && grep -qxiE 'patch|minor' <<< "$LABELS" && ! grep -qxiF needs-review <<< "$LABELS" && OVERRIDE=true
-          VERDICT_LABELS="$(grep -ciE '^(patch|minor|needs-review)$' <<< "$LABELS" || true)"
-          # The status is per commit, so another open PR at this head must not share it.
-          SHARED_OK=true
-          # commits/<sha>/pulls misses fork heads, so search instead.
-          OTHERS="$(gh pr list --repo "$GITHUB_REPOSITORY" --state open --search "$HEAD_SHA" --json number,headRefOid \
-                      --jq "[.[] | select(.headRefOid == \"${HEAD_SHA}\" and .number != ${PR})] | length")" || SHARED_OK=false
-          FAILED="$(jq -r --argjson ov "$OVERRIDE" 'to_entries | map(select((.value.result == "failure" or .value.result == "cancelled") and ($ov == false or .key != "abi"))) | map(.key + "=" + .value.result) | join(", ")' <<< "$RESULTS")"
-          STEPS_FAILED="$(jq -r 'to_entries | map(select(.value.outcome == "failure") | .key) | join(", ")' <<< "$STEPS")"
-          if [[ -n "$STEPS_FAILED" ]]; then
-            STATE=failure; REASON="verdict step(s) failed: ${STEPS_FAILED}; re-run failed jobs"
-          elif [[ "$RECORD_OK" != "true" ]]; then
-            STATE=failure; REASON="could not read the ABI result for this commit; re-run failed jobs"
-          elif [[ "$LABELS_OK" != "true" || "$SHARED_OK" != "true" ]]; then
-            STATE=failure; REASON="could not read the labels or pull requests for #${PR}; re-run failed jobs"
-          elif [[ "$OTHERS" != "0" ]]; then
-            STATE=failure; REASON="another open pull request has this head commit; close it or push a new commit"
-          elif [[ "$VERDICT_LABELS" -gt 1 ]]; then
-            STATE=failure; REASON="more than one of patch, minor and needs-review: keep exactly one"
-          elif [[ "$RESULT" == "minor" ]] && grep -qxiF patch <<< "$LABELS"; then
-            STATE=failure; REASON="the ABI check found a minor change: the label must be minor, not patch"
-          elif [[ "$TITLE" =~ ^chore(\([^\)]+\))?!?: ]] && grep -qxiE 'minor|needs-review' <<< "$LABELS"; then
-            STATE=failure; REASON="titled chore but the ABI check found a possible break: retitle it change, feat or fix and add a fragment"
+          [[ "$RESULT" == "error" ]] && has 'patch|minor' && ! has needs-review && OVERRIDE=true
+          FAILED="$(jq -r --argjson ov "$OVERRIDE" '.needs | to_entries
+            | map(select((.key == "plan" or .key == "abi" or .key == "changelog") and (.value.result == "failure" or .value.result == "cancelled") and ($ov == false or .key != "abi")))
+            | map(.key + "=" + .value.result) | join(", ")' "$F")"
+          STATE=failure
+          if [[ "$OTHERS" != "0" ]]; then
+            REASON="another open pull request has this head commit; close it or push a new commit"
+          elif [[ "$COUNT" -gt 1 ]]; then
+            REASON="more than one of patch, minor and needs-review: keep exactly one"
+          elif [[ "$RESULT" == "minor" ]] && has patch; then
+            REASON="the ABI check found a minor change: the label must be minor, not patch"
+          elif [[ "$TITLE" =~ ^chore(\([^\)]+\))?!?: ]] && has 'minor|needs-review'; then
+            REASON="titled chore but the ABI check found a possible break: retitle it change, feat or fix and add a fragment"
           elif [[ -n "$FAILED" ]]; then
-            STATE=failure; REASON="pre-merge check(s) did not pass: ${FAILED}"
+            REASON="pre-merge check(s) did not pass: ${FAILED}"
             [[ "$RESULT" == "error" ]] && REASON="${REASON} (ABI error: re-run all jobs, or a maintainer adds patch or minor)"
           elif [[ "$RESULT" == "none" ]]; then
-            STATE=failure; REASON="the ABI check has not run for this commit: re-run all jobs"
-          elif grep -qxiE 'patch|minor' <<< "$LABELS" && ! grep -qxiF needs-review <<< "$LABELS"; then
+            REASON="the ABI check has not run for this commit: re-run all jobs"
+          elif has 'patch|minor' && ! has needs-review; then
             STATE=success; REASON="all pre-merge checks passed"
-          elif grep -qxiF needs-review <<< "$LABELS"; then
-            STATE=failure; REASON="labeled needs-review: a maintainer must REPLACE it with patch or minor; deleting it leaves this blocked"
+          elif has needs-review; then
+            REASON="labeled needs-review: a maintainer must REPLACE it with patch or minor; deleting it leaves this blocked"
           elif [[ "$RESULT" == "error" ]]; then
-            STATE=failure; REASON="the ABI check errored for this commit: re-run all jobs, or a maintainer adds patch or minor to accept it"
+            REASON="the ABI check errored for this commit: re-run all jobs, or a maintainer adds patch or minor to accept it"
           else
-            STATE=failure; REASON="no patch or minor label: a maintainer removed the verdict; add patch or minor"
+            REASON="no patch or minor label: a maintainer removed the verdict; add patch or minor"
           fi
           DESC="ABI against ${BASE_REF}: ${RESULT}; ${REASON}"
+          { echo "state=${STATE}"; echo "desc=${DESC:0:140}"; } >> "$GITHUB_OUTPUT"
+
+  label:
+    needs: decide
+    if: ${{ needs.decide.outputs.add != '' }}
+    permissions:
+      pull-requests: write
+    uses: awslabs/aws-crt-builder/.github/workflows/label-pr.yml@ci/pre-merge-no-creds
+    with:
+      pr: ${{ fromJSON(needs.decide.outputs.pr) }}
+      label: ${{ needs.decide.outputs.add }}
+
+  publish:
+    needs: [decide, label]
+    if: ${{ !cancelled() && needs.decide.result != 'skipped' && needs.decide.outputs.write != 'false' }}
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+      statuses: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          PR: ${{ needs.decide.outputs.pr }}
+          REMOVE: ${{ needs.decide.outputs.remove }}
+          STATE: ${{ needs.decide.outputs.state }}
+          DESC: ${{ needs.decide.outputs.desc }}
+          DECIDE: ${{ needs.decide.result }}
+          LABEL: ${{ needs.label.result }}
+        run: |
+          set -uo pipefail
+          [[ -n "$REMOVE" && "$LABEL" != "failure" ]] && { gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --remove-label "$REMOVE" || LABEL=failure; }
+          if [[ "$DECIDE" != "success" ]]; then
+            STATE=failure DESC="the verdict could not be computed; re-run failed jobs"
+          elif [[ "$LABEL" == "failure" ]]; then
+            STATE=failure DESC="could not update the labels on #${PR}; re-run failed jobs"
+          fi
           gh api --method POST "repos/${GITHUB_REPOSITORY}/statuses/${HEAD_SHA}" \
             -f "state=${STATE}" -f "context=pre-merge/verdict" -f "description=${DESC:0:140}" \
             -f "target_url=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" >/dev/null || exit 1
-          [[ "$STATE" == "success" ]] || { echo "::error::${REASON}"; exit 1; }
+          [[ "$STATE" == "success" ]] || { echo "::error::${DESC}"; exit 1; }
