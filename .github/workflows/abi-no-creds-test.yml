@@ -1,0 +1,19 @@
+name: abi-no-creds-test
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  abi:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: awslabs/aws-c-common
+          ref: main
+          fetch-depth: 0
+      - id: abi
+        uses: azkrishpy/aws-crt-builder/.github/actions/check-abi-no-creds@ci/abi-no-creds-test
+        with:
+          lib-name: aws-c-common
+          base-ref: v1.0.7
+      - run: echo "label=${{ steps.abi.outputs.label }}"
