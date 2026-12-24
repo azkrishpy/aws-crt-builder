@@ -93,7 +93,7 @@ jobs:
 
       - name: Check ABI
         id: check
-        uses: awslabs/aws-crt-builder/.github/actions/check-abi-no-creds@ci/abi-no-creds
+        uses: azkrishpy/aws-crt-builder/.github/actions/check-abi-no-creds@ci/abi-no-creds-labeler
         with:
           lib-name: ${{ inputs.lib-name }}
           base-ref: ${{ steps.refs.outputs.base-sha }}

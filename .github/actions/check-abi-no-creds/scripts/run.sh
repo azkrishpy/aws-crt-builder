@@ -39,7 +39,8 @@ if [[ -z "${GITHUB_WORKSPACE:-}" ]]; then
 fi
 export GITHUB_WORKSPACE
 
-docker build -q -t "$IMAGE" --build-arg "BASE_IMAGE=${ABI_BASE_IMAGE:-ubuntu:22.04}" "$ACTION_DIR" >/dev/null || exit 2
+echo "Building the ABI toolchain image"
+timeout 900 docker build --progress=plain -t "$IMAGE" --build-arg "BASE_IMAGE=${ABI_BASE_IMAGE:-ubuntu:22.04}" "$ACTION_DIR" >&2 || exit 2
 
 SUMMARY_MOUNT=()
 SUMMARY_ENV=()

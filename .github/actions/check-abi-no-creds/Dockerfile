@@ -6,7 +6,8 @@ ENV DEBIAN_FRONTEND=noninteractive
 # Same toolchain as .github/docker-images/ubuntu-22-abi-x64, built from public
 # packages on each run so no registry credentials are needed. nh3 sanitizes the
 # abi-compliance-checker report in report.py.
-RUN apt-get update -qq \
+RUN printf 'Acquire::Retries "5";\nAcquire::http::Timeout "30";\n' > /etc/apt/apt.conf.d/80-retries \
+    && apt-get update -qq \
     && apt-get -y install --no-install-recommends \
     git curl sudo ca-certificates \
     python3 python3-dev python3-pip \
