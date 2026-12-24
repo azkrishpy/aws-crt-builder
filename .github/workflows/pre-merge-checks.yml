@@ -99,6 +99,7 @@ jobs:
         uses: awslabs/aws-crt-builder/.github/actions/check-abi@ci/pre-merge-no-creds
         with:
           lib-name: ${{ inputs.lib-name }}
+          builder-version: latest
           base-ref: ${{ steps.refs.outputs.base-sha }}
 
   changelog:
