@@ -98,6 +98,23 @@ jobs:
           lib-name: ${{ inputs.lib-name }}
           base-ref: ${{ steps.refs.outputs.base-sha }}
 
+      # A workflow_run labeler reads this; fork runs cannot label the PR themselves.
+      - name: Save the verdict
+        if: ${{ !cancelled() }}
+        env:
+          LABEL: ${{ steps.check.outputs.label }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          mkdir -p "${RUNNER_TEMP}/verdict"
+          printf '{"pr":%s,"head_sha":"%s","label":"%s"}\n' "$PR" "$HEAD_SHA" "${LABEL:-error}" > "${RUNNER_TEMP}/verdict/verdict.json"
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: pre-merge-verdict
+          path: ${{ runner.temp }}/verdict/verdict.json
+
   changelog:
     runs-on: ${{ inputs.runs-on }}
     timeout-minutes: 10
