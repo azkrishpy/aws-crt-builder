@@ -140,31 +140,10 @@ each report's own structured fields (see `gate.sh`):
 
 ### Blocking merges on `needs-review`
 
-`needs-review` is informational by itself -- the check itself still passes
-so the label doesn't get re-litigated on every push. To actually block merging
-until a maintainer reviews and removes the label, add a required status check
-that calls the reusable `block-needs-review-label.yml` workflow:
-
-```yaml
-# .github/workflows/block-needs-review.yml
-name: Block needs-review merges
-on:
-  pull_request:
-    types: [labeled, unlabeled]
-
-jobs:
-  gate:
-    uses: awslabs/aws-crt-builder/.github/workflows/block-needs-review-label.yml@main
-```
-
-Then mark this workflow's `gate` job as a **required status check** in the
-repo's branch protection settings. Triggering only on `labeled`/`unlabeled`
-(not `opened`/`synchronize`) is deliberate: the label is the only thing this
-check cares about, so a maintainer removing it re-runs the check immediately
-and unblocks the merge, without re-running the (slow) ABI build/dump/compare
-pipeline just to notice a label changed. The label name isn't configurable
-here -- it's hardcoded to `needs-review` to match the labels
-`pre-merge-checks.yml` applies, so there's no way for the two to drift out of sync.
+`needs-review` is informational by itself -- the check itself still passes. The
+[pre-merge checks](../../workflows/pre-merge-checks.yml) block the merge: their
+`pre-merge/verdict` status fails while the PR is labeled `needs-review`, until a
+maintainer replaces the label with `patch` or `minor`.
 
 ## Layout
 
