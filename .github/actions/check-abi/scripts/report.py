@@ -118,7 +118,7 @@ def _verdict_note(label, removed_constants_count):
         note = ('**Source (API) compatibility is broken.** Callers fail to '
                 'recompile against the new headers. The ABI result is '
                 '`needs-review` -- a maintainer must confirm this is either an '
-                'intentional, acceptable break (and can be relabeled `minor`) '
+                'intentional, acceptable break (and can be accepted with `patch` or `minor`) '
                 'or should be reverted.')
         if removed_constants_count > 0:
             note += (' Includes {} removed macro/enum constant(s) that '

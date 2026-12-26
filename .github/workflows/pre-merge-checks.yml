@@ -37,8 +37,10 @@
 #       uses: awslabs/aws-crt-builder/.github/workflows/pre-merge-checks.yml@main
 #       with: { lib-name: aws-c-common }
 #
-# To add a check, add a job, list it in `results.needs`, and add its name to the jobs
-# `decide` reads from the results.
+# To add a check, add a job with `if: github.event_name == 'pull_request' &&
+# github.event.pull_request.state == 'open'` (without it the job also runs on
+# workflow_run, with a write token), list it in `results.needs`, and add its name to the
+# jobs `decide` reads from the results.
 #
 # No job needs AWS credentials. The `CRT_CI_ROLE_ARN` secret is accepted and ignored so
 # the existing callers, which pass it, keep working until they drop it.
@@ -91,7 +93,7 @@ jobs:
           RESULT=none
           REST="${V_DESC#"ABI vs ${MB} #${PR}: "}"
           [[ "$REST" != "$V_DESC" ]] && RESULT="${REST%%;*}"
-          [[ "$RESULT" =~ ^(patch|minor|needs-review|error)$ ]] || RESULT=none
+          [[ "$RESULT" =~ ^(patch|minor|needs-review|error|untrusted)$ ]] || RESULT=none
           RUN=false
           [[ "$RESULT" == "none" || ( "$RESULT" == "error" && "$RUN_ATTEMPT" -gt 1 ) ]] && RUN=true
           echo "ABI result for ${HEAD_SHA} vs ${MB} (${BASE_REF}): ${RESULT}; run the ABI check: ${RUN}"
@@ -264,7 +266,6 @@ jobs:
         timeout-minutes: 6
         run: |
           set -euo pipefail
-          shopt -s nocasematch
           F="${RUNNER_TEMP}/results/results.json"
           PR="$(jq -r '.pr' "$F")"
           [[ "$PR" =~ ^[0-9]+$ ]] || { echo "::error::bad pull request number"; exit 1; }
@@ -293,6 +294,7 @@ jobs:
           ABI="$(result abi)"
           ABI_LABEL="$(jq -r '.needs.abi.outputs.label // ""' "$F")"
           ABI_BASE="$(jq -r '.needs.abi.outputs["base-sha"] // "" | .[0:12]' "$F")"
+          ABI_BASE="${ABI_BASE:-$(jq -r '.needs.plan.outputs["merge-base"] // "" | .[0:12]' "$F")}"
           # A fork PR that edits .github/ could have forged every result, so it cannot
           # pass; one that edits build files runs its own code in the ABI build. Both
           # record `untrusted`, labelled needs-review, which plan always rebuilds. The
@@ -362,16 +364,16 @@ jobs:
           if [[ "$FORGED" == "true" ]]; then
             REASON="fork PR edits .github/ or 3000+ files: push it from a branch in this repository"
           elif [[ "$OTHERS" != "0" ]]; then
-            REASON="another open PR has this commit: close one or push a new commit"
+            REASON="another open PR has this commit: close one, then re-run all jobs or push"
           elif [[ "$COUNT" -gt 1 ]]; then
             REASON="more than one of patch, minor and needs-review: keep exactly one"
           elif [[ "$RESULT" == "minor" ]] && has patch; then
             REASON="the ABI check found a minor change: the label must be minor, not patch"
-          elif [[ "$TITLE" =~ ^chore(\([^\)]+\))?!?: ]] && has 'minor|needs-review'; then
-            REASON="titled chore but the ABI check found a possible break: retitle it change, feat or fix and add a fragment"
+          elif [[ "${TITLE,,}" =~ ^chore(\([^\)]+\))?!?: ]] && has 'minor|needs-review'; then
+            REASON="chore title but the ABI may break: retitle it feat, fix or change and add a fragment"
           elif [[ -n "$FAILED" ]]; then
             REASON="pre-merge check(s) did not pass: ${FAILED}"
-            [[ "$RESULT" == "error" ]] && REASON="${REASON} (ABI error: re-run all jobs, or a maintainer adds patch or minor)"
+            [[ "$RESULT" == "error" ]] && REASON="${REASON} (re-run, or a maintainer adds patch or minor)"
           elif [[ "$RESULT" == "none" ]]; then
             REASON="the ABI check has not run for this commit: re-run all jobs"
           elif has 'patch|minor' && ! has needs-review; then
