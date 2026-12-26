@@ -39,6 +39,7 @@ jobs:
       label: ${{ steps.add.outputs.label }}
     steps:
       - id: add
+        timeout-minutes: 3
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ inputs.repo || github.repository }}

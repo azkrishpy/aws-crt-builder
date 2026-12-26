@@ -13,7 +13,8 @@
 #   ABI_HEAD_REF       ref to check out after cloning (default main)
 #   ABI_BASE_REF       ref to compare against (default: the tip of
 #                      origin/$GITHUB_BASE_REF when set, otherwise the merge-base
-#                      with the default branch)
+#                      with the default branch). Required with a clone: its head
+#                      is the default branch, so the default compares it with itself.
 #   BUILDER_VERSION    builder.pyz version or channel (default latest)
 #   BUILDER_SOURCE     releases | channels (default releases)
 #   BUILDER_HOST       builder artifact host
@@ -31,6 +32,7 @@ IMAGE="check-abi:local"
 
 CLONE_DIR=""
 if [[ -z "${GITHUB_WORKSPACE:-}" ]]; then
+  : "${ABI_BASE_REF:?ABI_BASE_REF must be set when run.sh clones the library}"
   CLONE_DIR="$(mktemp -d)"
   GITHUB_WORKSPACE="${CLONE_DIR}/${LIB_NAME}"
   git clone -q "${ABI_REPO_URL:-https://github.com/awslabs/${LIB_NAME}}" "$GITHUB_WORKSPACE" || exit 2
