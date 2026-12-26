@@ -5,10 +5,11 @@
 # `workflow_run`, which runs from the default branch with a write token. When a Checks
 # run starts, `pending` marks the verdict pending. When it completes, `decide` reads the
 # saved results, `label` adds the ABI label through label-pr.yml, and `publish` posts
-# `pre-merge/verdict`. Its description starts with the ABI result for the commit and
-# the merge-base it was compared with ("ABI vs <merge-base>: <result>; <reason>");
-# `plan` reads it and skips the ABI build when that pair already has a patch, minor or
-# needs-review result (an error is rebuilt on a re-run). A pending description keeps
+# `pre-merge/verdict`, linked to the Checks run attempt. Its description starts with
+# the ABI result for the commit, the merge-base it was compared with and the PR it was
+# recorded for ("ABI vs <merge-base> #<pr>: <result>; <reason>"); `plan` reads it and
+# skips the ABI build when that commit, merge-base and PR already have a patch, minor
+# or needs-review result (an error is rebuilt on a re-run). A pending description keeps
 # the recorded result; could-not-compute and could-not-label ones have none, so the
 # next run rebuilds. A workflow cannot listen to itself, so each repository has two
 # callers:
@@ -78,16 +79,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PR: ${{ github.event.pull_request.number }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
           set -euo pipefail
           MERGE_BASE="$(gh api "repos/${GITHUB_REPOSITORY}/compare/${BASE_REF}...${HEAD_SHA}" --jq '.merge_base_commit.sha')"
           MB="${MERGE_BASE:0:12}"
-          DESC="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/statuses?per_page=100" \
-                    --jq '[.[] | select(.context == "pre-merge/verdict")][0].description // ""')"
+          V="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/statuses?per_page=100" \
+                 --jq '.[] | select(.context == "pre-merge/verdict") | [.target_url, .description] | @tsv')"
+          IFS=$'\t' read -r _ V_DESC <<< "$(head -n1 <<< "$V")" || true
           RESULT=none
-          REST="${DESC#"ABI vs ${MB}: "}"
-          [[ "$REST" != "$DESC" ]] && RESULT="${REST%%;*}"
+          REST="${V_DESC#"ABI vs ${MB} #${PR}: "}"
+          [[ "$REST" != "$V_DESC" ]] && RESULT="${REST%%;*}"
           [[ "$RESULT" =~ ^(patch|minor|needs-review|error)$ ]] || RESULT=none
           RUN=false
           [[ "$RESULT" == "none" || ( "$RESULT" == "error" && "$RUN_ATTEMPT" -gt 1 ) ]] && RUN=true
@@ -197,8 +200,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
-          CHECKS_URL: ${{ github.event.workflow_run.html_url }}
-          RUN_ID: ${{ github.event.workflow_run.id }}
+          CHECKS_URL: ${{ github.event.workflow_run.html_url }}/attempts/${{ github.event.workflow_run.run_attempt }}
           PRS: ${{ toJSON(github.event.workflow_run.pull_requests) }}
           HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
           HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
@@ -211,15 +213,15 @@ jobs:
                         '[.[] | select(.headRefOid == $sha) | select(if ($prs | length) > 0 then (.number | IN($prs[].number))
                           else (.headRefName == $branch and (.headRepositoryOwner.login + "/" + .headRepository.name) == $repo) end)] | length')"
           [[ "$OPEN" != "0" ]] || exit 0
-          # A status from this run or a newer one is already final, or will be.
-          LAST_RUN="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/statuses?per_page=100" \
-                        --jq '[.[] | select(.context == "pre-merge/verdict")][0].target_url // "" | capture("/runs/(?<id>[0-9]+)").id // "0"')"
-          [[ "$LAST_RUN" -lt "$RUN_ID" ]] || exit 0
-          DESC="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/statuses?per_page=100" \
-                    --jq '[.[] | select(.context == "pre-merge/verdict")][0].description // ""')"
+          V="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/statuses?per_page=100" \
+                 --jq '.[] | select(.context == "pre-merge/verdict") | [.target_url, .description] | @tsv')"
+          IFS=$'\t' read -r V_URL V_DESC <<< "$(head -n1 <<< "$V")" || true
+          key() { [[ "$1" =~ /runs/([0-9]+)(/attempts/([0-9]+))? ]] && echo $(( BASH_REMATCH[1] * 1000 + ${BASH_REMATCH[3]:-1} )) || echo 0; }
+          # A status from this run attempt or a newer one is already final, or will be.
+          [[ "$(key "$V_URL")" -lt "$(key "$CHECKS_URL")" ]] || exit 0
           # Keep the recorded ABI result, so plan can still skip the build.
           KEEP=""
-          [[ "$DESC" == "ABI vs "*";"* ]] && KEEP="${DESC%%;*}; "
+          [[ "$V_DESC" == "ABI vs "*";"* ]] && KEEP="${V_DESC%%;*}; "
           gh api --method POST "repos/${GITHUB_REPOSITORY}/statuses/${HEAD_SHA}" \
             -f state=pending -f context=pre-merge/verdict -f "description=${KEEP}checks are running" \
             -f "target_url=${CHECKS_URL}" >/dev/null
@@ -243,6 +245,9 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+      HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
+      HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+      CHECKS_URL: ${{ github.event.workflow_run.html_url }}/attempts/${{ github.event.workflow_run.run_attempt }}
       FORK: ${{ github.event.workflow_run.head_repository.full_name != github.repository }}
     steps:
       - uses: actions/download-artifact@v4
@@ -264,10 +269,22 @@ jobs:
           PR="$(jq -r '.pr' "$F")"
           [[ "$PR" =~ ^[0-9]+$ ]] || { echo "::error::bad pull request number"; exit 1; }
           echo "pr=${PR}" >> "$GITHUB_OUTPUT"
-          HEAD_BASE="$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json headRefOid,baseRefName,state -q '"\(.headRefOid) \(.baseRefName) \(.state)"')"
-          read -r PR_SHA BASE_REF PR_STATE <<< "$HEAD_BASE"
-          if [[ "$PR_SHA $BASE_REF $PR_STATE" != "$HEAD_SHA $(jq -r '.base // ""' "$F") OPEN" || "$(jq -r '.state // ""' "$F")" != "open" ]]; then
-            echo "::notice::#${PR} is now ${PR_STATE} at ${PR_SHA} ${BASE_REF}; this run is for ${HEAD_SHA} and writes nothing"
+          HEAD_BASE="$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json headRefOid,baseRefName,state,headRefName,headRepositoryOwner,headRepository \
+                         -q '"\(.headRefOid) \(.baseRefName) \(.state) \(.headRepositoryOwner.login)/\(.headRepository.name) \(.headRefName)"')"
+          read -r PR_SHA BASE_REF PR_STATE PR_REPO PR_BRANCH <<< "$HEAD_BASE"
+          # The PR must be this run's: same head repository, branch and commit.
+          if [[ "$PR_SHA $BASE_REF $PR_STATE $PR_REPO $PR_BRANCH" != "$HEAD_SHA $(jq -r '.base // ""' "$F") OPEN $HEAD_REPO $HEAD_BRANCH" || "$(jq -r '.state // ""' "$F")" != "open" ]]; then
+            echo "::notice::#${PR} is now ${PR_STATE} at ${PR_REPO}:${PR_BRANCH} ${PR_SHA} ${BASE_REF}; this run is for ${HEAD_REPO}:${HEAD_BRANCH} ${HEAD_SHA} and writes nothing"
+            echo "write=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          V="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/statuses?per_page=100" \
+                 --jq '.[] | select(.context == "pre-merge/verdict") | [.target_url, .description] | @tsv')"
+          IFS=$'\t' read -r V_URL V_DESC <<< "$(head -n1 <<< "$V")" || true
+          key() { [[ "$1" =~ /runs/([0-9]+)(/attempts/([0-9]+))? ]] && echo $(( BASH_REMATCH[1] * 1000 + ${BASH_REMATCH[3]:-1} )) || echo 0; }
+          # A newer Checks run attempt for this commit gives the verdict instead.
+          if [[ "$(key "$V_URL")" -gt "$(key "$CHECKS_URL")" ]]; then
+            echo "::notice::the verdict status comes from a newer Checks run (${V_URL}); this run writes nothing"
             echo "write=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -295,14 +312,12 @@ jobs:
           FRESH=none
           [[ "$ABI" == "failure" || "$ABI" == "cancelled" ]] && FRESH=error
           [[ "$ABI" == "success" ]] && { [[ "$ABI_LABEL" =~ ^(patch|minor|needs-review|untrusted)$ ]] && FRESH="$ABI_LABEL" || FRESH=error; }
-          DESC="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/statuses?per_page=100" \
-                    --jq '[.[] | select(.context == "pre-merge/verdict")][0].description // ""')"
           MB="$(gh api "repos/${GITHUB_REPOSITORY}/compare/${BASE_REF}...${HEAD_SHA}" --jq '.merge_base_commit.sha[0:12]')"
-          REST="${DESC#"ABI vs ${MB}: "}"
+          REST="${V_DESC#"ABI vs ${MB} #${PR}: "}"
           RESULT=none
-          [[ "$REST" != "$DESC" && "${REST%%;*}" =~ ^(patch|minor|needs-review|error|untrusted)$ ]] && RESULT="${REST%%;*}"
-          # A result compared with an older merge-base is not this one's.
-          if [[ "$ABI" == "success" && "$ABI_LABEL" != "untrusted" && "$ABI_BASE" != "$MB" ]]; then
+          [[ "$REST" != "$V_DESC" && "${REST%%;*}" =~ ^(patch|minor|needs-review|error|untrusted)$ ]] && RESULT="${REST%%;*}"
+          # A result, or an error, from an older merge-base is not this one's.
+          if [[ "$ABI" != "skipped" && "$ABI_LABEL" != "untrusted" && "$ABI_BASE" != "$MB" ]]; then
             echo "::notice::the ABI check compared with ${ABI_BASE}, not ${MB}; its result is not recorded"
             FRESH=none
           fi
@@ -368,7 +383,7 @@ jobs:
           else
             REASON="no patch or minor label: add patch or minor"
           fi
-          DESC="ABI vs ${MB}: ${RESULT}; ${REASON}"
+          DESC="ABI vs ${MB} #${PR}: ${RESULT}; ${REASON}"
           { echo "state=${STATE}"; echo "desc=${DESC:0:140}"; } >> "$GITHUB_OUTPUT"
 
   label:
@@ -395,24 +410,25 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
           WRITE: ${{ needs.decide.outputs.write }}
-          RUN_ID: ${{ github.event.workflow_run.id }}
           PR: ${{ needs.decide.outputs.pr }}
           REMOVE: ${{ needs.decide.outputs.remove }}
           STATE: ${{ needs.decide.outputs.state }}
           DESC: ${{ needs.decide.outputs.desc }}
           DECIDE: ${{ needs.decide.result }}
           LABEL: ${{ needs.label.result }}
-          # The Checks run: re-running it rebuilds the ABI after an error and starts a new verdict.
-          CHECKS_URL: ${{ github.event.workflow_run.html_url }}
+          # The Checks run attempt: re-running all its jobs rebuilds an ABI error.
+          CHECKS_URL: ${{ github.event.workflow_run.html_url }}/attempts/${{ github.event.workflow_run.run_attempt }}
         run: |
           set -uo pipefail
           [[ "$WRITE" == "false" ]] && exit 0
-          # A newer Checks run for this commit has set the status (pending or final) and
-          # will finish it; this run's verdict is out of date.
-          LAST_RUN="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/statuses?per_page=100" \
-                        --jq '[.[] | select(.context == "pre-merge/verdict")][0].target_url // "" | capture("/runs/(?<id>[0-9]+)").id // "0"')" || exit 1
-          if [[ "$LAST_RUN" -gt "$RUN_ID" ]]; then
-            echo "::notice::Checks run ${LAST_RUN} is newer; this run writes nothing"
+          # A newer Checks run attempt for this commit has set the status (pending or
+          # final) and will finish it; this run's verdict is out of date.
+          V="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/statuses?per_page=100" \
+                 --jq '.[] | select(.context == "pre-merge/verdict") | [.target_url, .description] | @tsv')" || exit 1
+          IFS=$'\t' read -r V_URL _ <<< "$(head -n1 <<< "$V")" || true
+          key() { [[ "$1" =~ /runs/([0-9]+)(/attempts/([0-9]+))? ]] && echo $(( BASH_REMATCH[1] * 1000 + ${BASH_REMATCH[3]:-1} )) || echo 0; }
+          if [[ "$(key "$V_URL")" -gt "$(key "$CHECKS_URL")" ]]; then
+            echo "::notice::the verdict status comes from a newer Checks run (${V_URL}); this run writes nothing"
             exit 0
           fi
           [[ "$LABEL" == "success" || "$LABEL" == "skipped" ]] || LABEL=failure
