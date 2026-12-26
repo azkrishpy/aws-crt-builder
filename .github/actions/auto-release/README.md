@@ -19,8 +19,8 @@ would produce far more releases than any of these libraries want.
    `0.7.5-beta`) is skipped rather than blocking automation: it's ignored and
    the last real stable release is used instead.
 2. **Check ABI** between that tag and the current ref, via
-   [`check-abi`](../check-abi)'s `base-ref` override (the same action/toolchain
-   PRs use for labeling, just pointed at a tag instead of a PR base).
+   [`check-abi`](../check-abi)'s `base-ref` input (the same action and toolchain
+   the pre-merge checks use, pointed at the tag instead of a PR's merge-base).
 3. **Compute the next version** (see
    [`scripts/compute-version-bump.sh`](scripts/compute-version-bump.sh) for the
    exact precedence):

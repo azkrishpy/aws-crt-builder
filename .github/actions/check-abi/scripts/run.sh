@@ -13,16 +13,17 @@
 #   ABI_HEAD_REF       ref to check out after cloning (default main)
 #   ABI_BASE_REF       ref to compare against (default: the tip of
 #                      origin/$GITHUB_BASE_REF when set, otherwise the merge-base
-#                      with the default branch). Required with a clone: its head
-#                      is the default branch, so the default compares it with itself.
+#                      with the default branch). Required with a clone, where
+#                      that merge-base would be the head itself on the default branch.
 #   BUILDER_VERSION    builder.pyz version or channel (default latest)
 #   BUILDER_SOURCE     releases | channels (default releases)
 #   BUILDER_HOST       builder artifact host
 #   ABI_BASE_IMAGE     base image for the toolchain image (default ubuntu:22.04)
 #   ABI_KEEP_CLONE     set to keep a clone this script made
 #
-# Prints "ABI_LABEL_RESULT::<label>" and, under GitHub Actions, writes
-# label= and rc= to $GITHUB_OUTPUT. Exit code is the check's exit code.
+# Prints "ABI_LABEL_RESULT::<label>" and, under GitHub Actions, writes rc= (and
+# label= when rc is 0) to $GITHUB_OUTPUT once the check ran; a clone or image
+# build failure exits 2 before that. Exit code is the check's exit code.
 
 set -uo pipefail
 
