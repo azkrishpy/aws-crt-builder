@@ -6,7 +6,7 @@ inputs:
     description: 'Library name (e.g. aws-c-s3). Determines the .so filename (libaws-c-s3.so).'
     required: true
   base-ref:
-    description: 'Base ref to diff against, e.g. a merge-base commit or a previous release tag. When empty, the PR base ref is used.'
+    description: 'Base ref to diff against, e.g. a merge-base commit or a previous release tag. When empty: the tip of the PR base branch on a pull request, otherwise the merge-base with the default branch.'
     required: false
     default: ''
   builder-version:
@@ -22,7 +22,7 @@ inputs:
     required: false
     default: 'https://d19elf31gohf1l.cloudfront.net'
   base-image:
-    description: 'Base image of the toolchain image the action builds.'
+    description: 'Base image of the toolchain image the action builds. Only ubuntu:22.04 is tested.'
     required: false
     default: 'ubuntu:22.04'
 

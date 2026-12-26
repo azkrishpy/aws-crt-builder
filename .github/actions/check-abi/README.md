@@ -121,11 +121,11 @@ jobs:
 | Input | Required | Default | Description |
 |-------|----------|---------|-------------|
 | `lib-name` | yes | — | Library name; maps to `lib<name>.so`. |
-| `base-ref` | no | _(none)_ | Base ref to diff against, e.g. a merge-base commit or a previous release tag. When empty, the PR base ref is used. |
+| `base-ref` | no | _(none)_ | Base ref to diff against, e.g. a merge-base commit or a previous release tag. When empty: the tip of the PR base branch on a pull request, otherwise the merge-base with the default branch. |
 | `builder-version` | no | `latest` | Builder version/channel used to build. Must support `--install-only` (v0.9.105 or later). |
 | `builder-source` | no | `releases` | `releases` for tags, `channels` for branch builds. |
 | `builder-host` | no | CloudFront URL | Builder artifact host. |
-| `base-image` | no | `ubuntu:22.04` | Base image of the toolchain image. |
+| `base-image` | no | `ubuntu:22.04` | Base image of the toolchain image. Only `ubuntu:22.04` is tested. |
 
 ## The label
 

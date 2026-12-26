@@ -11,8 +11,9 @@
 #   ABI_REPO_URL       clone URL when GITHUB_WORKSPACE is unset
 #                      (default https://github.com/awslabs/<ABI_LIB_NAME>)
 #   ABI_HEAD_REF       ref to check out after cloning (default main)
-#   ABI_BASE_REF       ref to compare against (default: merge-base with the
-#                      default branch)
+#   ABI_BASE_REF       ref to compare against (default: the tip of
+#                      origin/$GITHUB_BASE_REF when set, otherwise the merge-base
+#                      with the default branch)
 #   BUILDER_VERSION    builder.pyz version or channel (default latest)
 #   BUILDER_SOURCE     releases | channels (default releases)
 #   BUILDER_HOST       builder artifact host

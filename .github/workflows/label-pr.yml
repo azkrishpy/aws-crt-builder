@@ -12,7 +12,7 @@ on:
   workflow_call:
     inputs:
       repo:
-        description: 'Repository as owner/name. Defaults to the calling repository.'
+        description: 'Repository as owner/name. Defaults to the calling repository; the job token can only edit the calling repository.'
         required: false
         type: string
         default: ''
