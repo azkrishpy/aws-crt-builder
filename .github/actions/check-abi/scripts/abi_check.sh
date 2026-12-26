@@ -21,10 +21,10 @@
 #   BUILDER_VERSION    builder version/channel
 #   BUILDER_SOURCE     releases | channels
 #   BUILDER_HOST       builder artifact host URL
-#   GITHUB_WORKSPACE   the PR head checkout (mounted into the container)
+#   GITHUB_WORKSPACE   the head checkout (mounted into the container)
 #   GITHUB_BASE_REF    target branch on pull_request events (may be empty)
-#   ABI_BASE_REF       explicit base ref override (e.g. a release tag), passed
-#                      through as-is to build.sh; see action.yml's base-ref input
+#   ABI_BASE_REF       explicit base ref override (a merge-base or a release
+#                      tag), passed through as-is to build.sh
 #   GITHUB_STEP_SUMMARY  job summary file (mounted; optional)
 #   GITHUB_RUN_ID / GITHUB_RUN_NUMBER  cache-buster for the builder download
 

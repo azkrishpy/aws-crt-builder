@@ -78,7 +78,7 @@ docker run --rm -v "${GITHUB_WORKSPACE}:${GITHUB_WORKSPACE}" --entrypoint chown 
 LABEL="$(grep -o 'ABI_LABEL_RESULT::[a-zA-Z0-9_-]*' "$OUT" | tail -n1 | cut -d: -f3 || true)"
 rm -f "$OUT"
 if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
-  [[ -n "$LABEL" ]] && echo "label=${LABEL}" >> "$GITHUB_OUTPUT"
+  [[ "$RC" == "0" && -n "$LABEL" ]] && echo "label=${LABEL}" >> "$GITHUB_OUTPUT"
   echo "rc=${RC}" >> "$GITHUB_OUTPUT"
 fi
 if [[ -n "$CLONE_DIR" && -z "${ABI_KEEP_CLONE:-}" ]]; then
