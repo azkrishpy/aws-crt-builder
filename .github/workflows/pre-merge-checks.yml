@@ -24,13 +24,15 @@
 #   name: Checks complete
 #   on:
 #     workflow_run: { workflows: [Checks], types: [completed] }
+#   concurrency: { group: "pre-merge-${{ github.event.workflow_run.head_sha }}" }
 #   jobs:
 #     pre-merge:
 #       permissions: { actions: read, contents: read, pull-requests: write, statuses: write }
 #       uses: awslabs/aws-crt-builder/.github/workflows/pre-merge-checks.yml@main
 #       with: { lib-name: aws-c-common }
 #
-# To add a check, add a job and list it in `results.needs`. The status description is
+# To add a check, add a job, list it in `results.needs`, and add its name to the jobs
+# `decide` reads from the results. The status description is
 # capped at 140 characters: with a base branch name over about 120 characters the ABI
 # result is cut off, so every run rebuilds the ABI and a maintainer's label override
 # does not survive the next event.
@@ -176,11 +178,9 @@ jobs:
 
   # The verdict, on workflow_run.
   decide:
-    if: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request' && contains(fromJSON('["success", "failure"]'), github.event.workflow_run.conclusion) }}
+    if: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request' && contains(fromJSON('["success", "failure", "timed_out"]'), github.event.workflow_run.conclusion) }}
     runs-on: ${{ inputs.runs-on }}
     timeout-minutes: 10
-    concurrency:
-      group: pre-merge-decide-${{ github.repository }}-${{ github.event.workflow_run.head_sha }}
     permissions:
       actions: read
       pull-requests: read
@@ -214,7 +214,8 @@ jobs:
           PR="$(jq -r '.pr' "$F")"
           [[ "$PR" =~ ^[0-9]+$ ]] || { echo "::error::bad pull request number"; exit 1; }
           echo "pr=${PR}" >> "$GITHUB_OUTPUT"
-          read -r PR_SHA BASE_REF < <(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json headRefOid,baseRefName -q '"\(.headRefOid) \(.baseRefName)"')
+          HEAD_BASE="$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json headRefOid,baseRefName -q '"\(.headRefOid) \(.baseRefName)"')"
+          read -r PR_SHA BASE_REF <<< "$HEAD_BASE"
           if [[ "$PR_SHA $BASE_REF" != "$HEAD_SHA $(jq -r '.base // ""' "$F")" ]]; then
             echo "::notice::#${PR} is now at ${PR_SHA} ${BASE_REF}; this run is for ${HEAD_SHA} and writes nothing"
             echo "write=false" >> "$GITHUB_OUTPUT"
@@ -224,14 +225,18 @@ jobs:
           result() { jq -r --arg j "$1" '.needs[$j].result // "failure"' "$F"; }
           ABI="$(result abi)"
           ABI_LABEL="$(jq -r '.needs.abi.outputs.label // ""' "$F")"
-          # A fork PR that edits workflows could have forged the results, and one that
-          # edits build files runs its own code in the ABI build. The files API lists
-          # at most 3000 files, so a larger PR is treated the same way.
+          # A fork PR that edits .github/ could have forged every result, so it cannot
+          # pass; one that edits build files runs its own code in the ABI build, so its
+          # ABI result counts as needs-review. The files API lists at most 3000 files.
+          FORGED=false
           if [[ "$FORK" == "true" ]]; then
             COUNT="$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json changedFiles -q .changedFiles)"
-            if [[ "$COUNT" -gt 3000 ]] || gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls/${PR}/files?per_page=100" --jq '.[] | .filename, (.previous_filename // empty)' \
-                 | grep -qE '^\.github/|(^|/)CMakeLists\.txt$|\.cmake$|^cmake/|^builder\.json$|^\.builder/'; then
-              echo "::warning::#${PR} edits workflows or build files from a fork, or is too large to check; treating the ABI result as needs-review"
+            FILES="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls/${PR}/files?per_page=100" --jq '.[] | .filename, (.previous_filename // empty)')"
+            if [[ "$COUNT" -gt 3000 ]] || grep -qE '^\.github/' <<< "$FILES"; then
+              echo "::warning::#${PR} edits .github/ from a fork, or is too large to check; its results cannot be trusted"
+              FORGED=true ABI=success ABI_LABEL=needs-review
+            elif grep -qE '(^|/)CMakeLists\.txt$|\.cmake$|^cmake/|^builder\.json$|^\.builder/' <<< "$FILES"; then
+              echo "::warning::#${PR} edits build files from a fork; treating the ABI result as needs-review"
               ABI=success ABI_LABEL=needs-review
             fi
           fi
@@ -265,7 +270,9 @@ jobs:
             | map(select((.key == "plan" or .key == "abi" or .key == "changelog") and (.value.result == "failure" or .value.result == "cancelled") and ($ov == false or .key != "abi")))
             | map(.key + "=" + .value.result) | join(", ")' "$F")"
           STATE=failure
-          if [[ "$OTHERS" != "0" ]]; then
+          if [[ "$FORGED" == "true" ]]; then
+            REASON="a fork pull request that edits .github/ or over 3000 files cannot pass; push the change from a branch in this repository"
+          elif [[ "$OTHERS" != "0" ]]; then
             REASON="another open pull request has this head commit; close it or push a new commit"
           elif [[ "$COUNT" -gt 1 ]]; then
             REASON="more than one of patch, minor and needs-review: keep exactly one"
@@ -318,15 +325,19 @@ jobs:
           DESC: ${{ needs.decide.outputs.desc }}
           DECIDE: ${{ needs.decide.result }}
           LABEL: ${{ needs.label.result }}
+          # The Checks run: re-running it rebuilds the ABI after an error and starts a new verdict.
+          CHECKS_URL: ${{ github.event.workflow_run.html_url }}
         run: |
           set -uo pipefail
-          [[ -n "$REMOVE" && "$LABEL" != "failure" ]] && { gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --remove-label "$REMOVE" || LABEL=failure; }
+          if [[ "$DECIDE" == "success" && -n "$REMOVE" && "$LABEL" != "failure" ]]; then
+            gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --remove-label "$REMOVE" || LABEL=failure
+          fi
           if [[ "$DECIDE" != "success" ]]; then
-            STATE=failure DESC="the verdict could not be computed; re-run failed jobs"
+            STATE=failure DESC="the verdict could not be computed: re-run all jobs"
           elif [[ "$LABEL" == "failure" ]]; then
-            STATE=failure DESC="could not update the labels on #${PR}; re-run failed jobs"
+            STATE=failure DESC="could not update the labels on #${PR}: re-run all jobs"
           fi
           gh api --method POST "repos/${GITHUB_REPOSITORY}/statuses/${HEAD_SHA}" \
             -f "state=${STATE}" -f "context=pre-merge/verdict" -f "description=${DESC:0:140}" \
-            -f "target_url=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" >/dev/null || exit 1
+            -f "target_url=${CHECKS_URL}" >/dev/null || exit 1
           [[ "$STATE" == "success" ]] || { echo "::error::${DESC}"; exit 1; }

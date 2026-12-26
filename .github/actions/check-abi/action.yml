@@ -59,6 +59,7 @@ runs:
         path: ${{ github.workspace }}/abi-artifacts
         if-no-files-found: ignore
         retention-days: 7
+        overwrite: true
 
     - name: Fail if the ABI check failed
       if: ${{ steps.run_check.outputs.rc != '0' }}

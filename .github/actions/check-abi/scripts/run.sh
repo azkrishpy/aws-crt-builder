@@ -2,7 +2,7 @@
 #
 # run.sh - Run the ABI check with no registry or AWS credentials: build the
 # toolchain image from this action's Dockerfile, then run abi_check.sh inside it.
-# Works in a GitHub job or on any host with docker.
+# Works in a GitHub job or on any Linux host with bash 4.4+, docker, git and timeout.
 #
 # Inputs (env):
 #   ABI_LIB_NAME       library name, e.g. aws-c-common (required)

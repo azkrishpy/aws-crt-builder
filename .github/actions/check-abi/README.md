@@ -6,9 +6,9 @@ backward-compatible, `minor` if it changed, `needs-review` if the API broke).
 This is intended for use with the CRT C libraries (ex: aws-c-s3, aws-c-io).
 
 This check is informational: a compatible or incompatible ABI both **succeed**
-and are surfaced as the `label` output. The job fails **only** when
-abi-compliance-checker could not run (exit code ≥ 2), because then there is no
-trustworthy verdict. The action does not label the PR itself; the
+and are surfaced as the `label` output. The job fails **only** when no verdict was
+produced: the image, the build or abi-compliance-checker (exit code ≥ 2)
+failed. The action does not label the PR itself; the
 [pre-merge checks](../../workflows/pre-merge-checks.yml) do.
 
 ## What it does
@@ -41,7 +41,8 @@ The in-container stages run as a single process because they chain state through
 
 ## Run it anywhere
 
-`scripts/run.sh` needs only docker, git and network access. With no
+`scripts/run.sh` needs a Linux host with bash 4.4+, docker, git, `timeout` and
+network access. With no
 `GITHUB_WORKSPACE` it clones the library, then checks it:
 
 ```sh
@@ -136,7 +137,7 @@ each report's own structured fields (see `gate.sh`):
 | `patch` | ABI and API are both backward-compatible | job passes, `label` is `patch` |
 | `minor` | ABI changed, but API (source) is still compatible | job passes, `label` is `minor` |
 | `needs-review` | API (source) compatibility is broken -- callers fail to recompile | job passes, `label` is `needs-review` |
-| _(none)_ | abi-compliance-checker could not produce a verdict (tool error) | **job fails**, `label` is empty |
+| _(none)_ | no verdict: the image, the build or abi-compliance-checker failed | **job fails**, `label` is empty |
 
 ### Blocking merges on `needs-review`
 
