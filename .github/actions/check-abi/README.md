@@ -121,7 +121,7 @@ jobs:
 |-------|----------|---------|-------------|
 | `lib-name` | yes | — | Library name; maps to `lib<name>.so`. |
 | `base-ref` | no | _(none)_ | Base ref to diff against, e.g. a merge-base commit or a previous release tag. When empty, the PR base ref is used. |
-| `builder-version` | no | `v0.9.93` | Builder version/channel used to build. |
+| `builder-version` | no | `latest` | Builder version/channel used to build. Must support `--install-only` (v0.9.105 or later). |
 | `builder-source` | no | `releases` | `releases` for tags, `channels` for branch builds. |
 | `builder-host` | no | CloudFront URL | Builder artifact host. |
 | `base-image` | no | `ubuntu:22.04` | Base image of the toolchain image. |

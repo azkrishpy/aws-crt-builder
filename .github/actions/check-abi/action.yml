@@ -10,9 +10,9 @@ inputs:
     required: false
     default: ''
   builder-version:
-    description: 'Builder version/channel used to build the library and its dependencies.'
+    description: 'Builder version/channel used to build the library and its dependencies. Must support --install-only (v0.9.105 or later).'
     required: false
-    default: 'v0.9.93'
+    default: 'latest'
   builder-source:
     description: 'Builder artifact source prefix (releases for tagged versions, channels for branch builds).'
     required: false

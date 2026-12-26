@@ -20,8 +20,8 @@
 #       uses: awslabs/aws-crt-builder/.github/workflows/pre-merge-checks.yml@main
 #       with: { lib-name: aws-c-common }
 #
-#   # .github/workflows/pre-merge-verdict.yml
-#   name: Pre-merge verdict
+#   # .github/workflows/pre-merge-checks-complete.yml
+#   name: Checks complete
 #   on:
 #     workflow_run: { workflows: [Checks], types: [completed] }
 #   jobs:
@@ -35,8 +35,8 @@
 # result is cut off, so every run rebuilds the ABI and a maintainer's label override
 # does not survive the next event.
 #
-# No job needs AWS credentials. `approval-label` and the `CRT_CI_ROLE_ARN` secret are
-# accepted and ignored so callers written for the credentialed version keep working.
+# No job needs AWS credentials. The `CRT_CI_ROLE_ARN` secret is accepted and ignored so
+# the existing callers, which pass it, keep working until they drop it.
 name: Pre-merge checks
 
 on:
@@ -46,18 +46,13 @@ on:
         description: 'C library name for the ABI check, e.g. aws-c-common.'
         required: true
         type: string
-      approval-label:
-        description: 'Ignored. Kept so existing callers keep working.'
-        required: false
-        type: string
-        default: ''
       runs-on:
         required: false
         type: string
         default: 'ubuntu-24.04'
     secrets:
       CRT_CI_ROLE_ARN:
-        description: 'Ignored. Kept so existing callers keep working.'
+        description: 'Ignored. Kept so existing callers keep working until they drop it.'
         required: false
 
 jobs:
@@ -120,10 +115,9 @@ jobs:
 
       - name: Check ABI
         id: check
-        uses: awslabs/aws-crt-builder/.github/actions/check-abi@ci/pre-merge-no-creds
+        uses: awslabs/aws-crt-builder/.github/actions/check-abi@main
         with:
           lib-name: ${{ inputs.lib-name }}
-          builder-version: latest
           base-ref: ${{ steps.refs.outputs.base-sha }}
 
   changelog:
@@ -186,7 +180,7 @@ jobs:
     runs-on: ${{ inputs.runs-on }}
     timeout-minutes: 10
     concurrency:
-      group: pre-merge-verdict-${{ github.repository }}-${{ github.event.workflow_run.head_sha }}
+      group: pre-merge-decide-${{ github.repository }}-${{ github.event.workflow_run.head_sha }}
     permissions:
       actions: read
       pull-requests: read
@@ -301,7 +295,7 @@ jobs:
     if: ${{ needs.decide.outputs.add != '' }}
     permissions:
       pull-requests: write
-    uses: awslabs/aws-crt-builder/.github/workflows/label-pr.yml@ci/pre-merge-no-creds
+    uses: awslabs/aws-crt-builder/.github/workflows/label-pr.yml@main
     with:
       pr: ${{ fromJSON(needs.decide.outputs.pr) }}
       label: ${{ needs.decide.outputs.add }}
