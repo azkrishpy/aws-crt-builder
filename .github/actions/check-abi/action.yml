@@ -47,7 +47,8 @@ runs:
         BUILDER_SOURCE: ${{ inputs.builder-source }}
         BUILDER_HOST: ${{ inputs.builder-host }}
         ABI_BASE_IMAGE: ${{ inputs.base-image }}
-      # run.sh records rc in $GITHUB_OUTPUT; the last step fails the job on it.
+      # run.sh records rc in $GITHUB_OUTPUT once the check ran; the last step fails the
+      # job unless rc is 0, including when run.sh exited before recording it.
       run: |
         "${GITHUB_ACTION_PATH}/scripts/run.sh" || true
 

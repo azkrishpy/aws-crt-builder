@@ -42,8 +42,7 @@ The in-container stages run as a single process because they chain state through
 ## Run it anywhere
 
 `scripts/run.sh` needs a Linux host with bash 4.4+, docker, git, `timeout` and
-network access. With no
-`GITHUB_WORKSPACE` it clones the library, then checks it:
+network access. With no `GITHUB_WORKSPACE` it clones the library, then checks it:
 
 ```sh
 ABI_LIB_NAME=aws-c-common ABI_HEAD_REF=main ABI_BASE_REF=v1.0.7 \
@@ -142,9 +141,10 @@ each report's own structured fields (see `gate.sh`):
 ### Blocking merges on `needs-review`
 
 `needs-review` is informational by itself -- the check itself still passes. The
-[pre-merge checks](../../workflows/pre-merge-checks.yml) block the merge: their
-`pre-merge/verdict` status fails while the PR is labeled `needs-review`, until a
-maintainer replaces the label with `patch` or `minor`.
+[pre-merge checks](../../workflows/pre-merge-checks.yml) post a `pre-merge/verdict`
+status that fails while the PR is labeled `needs-review`, until a maintainer replaces
+the label with `patch` or `minor`. Make that status a required check to block the
+merge.
 
 ## Layout
 

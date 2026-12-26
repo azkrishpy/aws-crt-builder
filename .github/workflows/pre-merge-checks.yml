@@ -5,10 +5,12 @@
 # `workflow_run`, which runs from the default branch with a write token. When a Checks
 # run starts, `pending` marks the verdict pending. When it completes, `decide` reads the
 # saved results, `label` adds the ABI label through label-pr.yml, and `publish` posts
-# `pre-merge/verdict`. Its description starts with the ABI result for the commit
-# ("ABI against <base>: <result>; <reason>"); `plan` reads it and skips the ABI build
-# when the commit and base already have a result. A workflow cannot listen to itself,
-# so each repository has two callers:
+# `pre-merge/verdict`. Its description starts with the ABI result for the commit and
+# the merge-base it was compared with ("ABI vs <merge-base>: <result>; <reason>");
+# `plan` reads it and skips the ABI build when that pair already has a patch, minor or
+# needs-review result (an error is rebuilt on a re-run). Pending and could-not-compute
+# descriptions have no result, so the next run rebuilds. A workflow cannot listen to
+# itself, so each repository has two callers:
 #
 #   # .github/workflows/pre-merge-checks.yml
 #   name: Checks
@@ -34,10 +36,7 @@
 #       with: { lib-name: aws-c-common }
 #
 # To add a check, add a job, list it in `results.needs`, and add its name to the jobs
-# `decide` reads from the results. The status description is
-# capped at 140 characters: with a base branch name over about 120 characters the ABI
-# result is cut off, so every run rebuilds the ABI and a maintainer's label override
-# does not survive the next event.
+# `decide` reads from the results.
 #
 # No job needs AWS credentials. The `CRT_CI_ROLE_ARN` secret is accepted and ignored so
 # the existing callers, which pass it, keep working until they drop it.
@@ -65,6 +64,7 @@ jobs:
     runs-on: ${{ inputs.runs-on }}
     timeout-minutes: 5
     permissions:
+      contents: read
       statuses: read
     outputs:
       run_abi: ${{ steps.p.outputs.run_abi }}
@@ -78,15 +78,16 @@ jobs:
           RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
           set -euo pipefail
+          MB="$(gh api "repos/${GITHUB_REPOSITORY}/compare/${BASE_REF}...${HEAD_SHA}" --jq '.merge_base_commit.sha[0:12]')"
           DESC="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/status" \
                     --jq '.statuses[] | select(.context == "pre-merge/verdict") | .description')"
           RESULT=none
-          REST="${DESC#"ABI against ${BASE_REF}: "}"
+          REST="${DESC#"ABI vs ${MB}: "}"
           [[ "$REST" != "$DESC" ]] && RESULT="${REST%%;*}"
           [[ "$RESULT" =~ ^(patch|minor|needs-review|error)$ ]] || RESULT=none
           RUN=false
           [[ "$RESULT" == "none" || ( "$RESULT" == "error" && "$RUN_ATTEMPT" -gt 1 ) ]] && RUN=true
-          echo "ABI result for ${HEAD_SHA} vs ${BASE_REF}: ${RESULT}; run the ABI check: ${RUN}"
+          echo "ABI result for ${HEAD_SHA} vs ${MB} (${BASE_REF}): ${RESULT}; run the ABI check: ${RUN}"
           echo "run_abi=$RUN" >> "$GITHUB_OUTPUT"
 
   abi:
@@ -167,9 +168,11 @@ jobs:
           RESULTS: ${{ toJSON(needs) }}
           PR: ${{ github.event.pull_request.number }}
           BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PR_STATE: ${{ github.event.pull_request.state }}
         run: |
           mkdir -p "${RUNNER_TEMP}/results"
-          jq -n --argjson pr "$PR" --arg base "$BASE_REF" --argjson needs "$RESULTS" '{pr: $pr, base: $base, needs: $needs}' > "${RUNNER_TEMP}/results/results.json"
+          jq -n --argjson pr "$PR" --arg base "$BASE_REF" --arg state "$PR_STATE" --argjson needs "$RESULTS" \
+            '{pr: $pr, base: $base, state: $state, needs: $needs}' > "${RUNNER_TEMP}/results/results.json"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -179,7 +182,8 @@ jobs:
 
   # The verdict, on workflow_run.
   pending:
-    if: ${{ github.event_name == 'workflow_run' && github.event.action == 'requested' && github.event.workflow_run.event == 'pull_request' }}
+    # A re-run of a requested run would set pending after the verdict, so it skips.
+    if: ${{ github.event_name == 'workflow_run' && github.event.action == 'requested' && github.event.workflow_run.event == 'pull_request' && github.run_attempt == 1 }}
     runs-on: ${{ inputs.runs-on }}
     timeout-minutes: 5
     permissions:
@@ -192,14 +196,14 @@ jobs:
           CHECKS_URL: ${{ github.event.workflow_run.html_url }}
         run: |
           set -euo pipefail
-          OPEN="$(gh pr list --repo "$GITHUB_REPOSITORY" --state open --search "$HEAD_SHA" --json headRefOid \
+          OPEN="$(gh pr list --repo "$GITHUB_REPOSITORY" --state open --limit 1000 --json headRefOid \
                     --jq "[.[] | select(.headRefOid == \"${HEAD_SHA}\")] | length")"
           [[ "$OPEN" != "0" ]] || exit 0
           DESC="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/status" \
                     --jq '.statuses[] | select(.context == "pre-merge/verdict") | .description')"
           # Keep the recorded ABI result, so plan can still skip the build.
           KEEP=""
-          [[ "$DESC" == "ABI against "*";"* ]] && KEEP="${DESC%%;*}; "
+          [[ "$DESC" == "ABI vs "*";"* ]] && KEEP="${DESC%%;*}; "
           gh api --method POST "repos/${GITHUB_REPOSITORY}/statuses/${HEAD_SHA}" \
             -f state=pending -f context=pre-merge/verdict -f "description=${KEEP}checks are running" \
             -f "target_url=${CHECKS_URL}" >/dev/null
@@ -210,6 +214,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       actions: read
+      contents: read
       pull-requests: read
       statuses: read
     outputs:
@@ -244,7 +249,7 @@ jobs:
           echo "pr=${PR}" >> "$GITHUB_OUTPUT"
           HEAD_BASE="$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json headRefOid,baseRefName,state -q '"\(.headRefOid) \(.baseRefName) \(.state)"')"
           read -r PR_SHA BASE_REF PR_STATE <<< "$HEAD_BASE"
-          if [[ "$PR_SHA $BASE_REF $PR_STATE" != "$HEAD_SHA $(jq -r '.base // ""' "$F") OPEN" ]]; then
+          if [[ "$PR_SHA $BASE_REF $PR_STATE" != "$HEAD_SHA $(jq -r '.base // ""' "$F") OPEN" || "$(jq -r '.state // ""' "$F")" != "open" ]]; then
             echo "::notice::#${PR} is now ${PR_STATE} at ${PR_SHA} ${BASE_REF}; this run is for ${HEAD_SHA} and writes nothing"
             echo "write=false" >> "$GITHUB_OUTPUT"
             exit 0
@@ -269,18 +274,23 @@ jobs:
             fi
           fi
           FRESH=none
-          [[ "$ABI" == "failure" ]] && FRESH=error
+          [[ "$ABI" == "failure" || "$ABI" == "cancelled" ]] && FRESH=error
           [[ "$ABI" == "success" ]] && { [[ "$ABI_LABEL" =~ ^(patch|minor|needs-review)$ ]] && FRESH="$ABI_LABEL" || FRESH=error; }
           DESC="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/status" \
                     --jq '.statuses[] | select(.context == "pre-merge/verdict") | .description')"
-          REST="${DESC#"ABI against ${BASE_REF}: "}"
+          MB="$(gh api "repos/${GITHUB_REPOSITORY}/compare/${BASE_REF}...${HEAD_SHA}" --jq '.merge_base_commit.sha[0:12]')"
+          REST="${DESC#"ABI vs ${MB}: "}"
           RESULT=none
           [[ "$REST" != "$DESC" && "${REST%%;*}" =~ ^(patch|minor|needs-review|error)$ ]] && RESULT="${REST%%;*}"
           # If the label cannot be updated, keep the old result so the next run retries.
-          echo "retry=ABI against ${BASE_REF}: ${RESULT}; " >> "$GITHUB_OUTPUT"
+          echo "retry=ABI vs ${MB}: ${RESULT}; " >> "$GITHUB_OUTPUT"
           LABELS="$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json labels -q '.labels[].name')"
           # Labels change only when the result differs from the recorded one, so a
-          # maintainer's replacement survives later runs.
+          # maintainer's replacement survives later runs. A PR with no release label
+          # gets the recorded result, e.g. a second PR at an already-checked commit.
+          if [[ "$FRESH" == "none" && "$RESULT" =~ ^(patch|minor|needs-review)$ ]] && ! grep -qxiE 'patch|minor|needs-review' <<< "$LABELS"; then
+            FRESH="$RESULT" RESULT=none
+          fi
           if [[ "$FRESH" != "none" && "$FRESH" != "$RESULT" ]]; then
             RESULT="$FRESH"
             ADD=""; [[ "$FRESH" == "error" ]] || ADD="$FRESH"
@@ -289,7 +299,7 @@ jobs:
             { echo "add=${ADD}"; echo "remove=${REMOVE}"; } >> "$GITHUB_OUTPUT"
           fi
           TITLE="$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json title -q .title)"
-          OTHERS="$(gh pr list --repo "$GITHUB_REPOSITORY" --state open --search "$HEAD_SHA" --json number,headRefOid,baseRefName \
+          OTHERS="$(gh pr list --repo "$GITHUB_REPOSITORY" --state open --limit 1000 --json number,headRefOid,baseRefName \
                       --jq "[.[] | select(.headRefOid == \"${HEAD_SHA}\" and .number != ${PR} and .baseRefName != \"${BASE_REF}\")] | length")"
           COUNT="$(grep -ciE '^(patch|minor|needs-review)$' <<< "$LABELS" || true)"
           has() { grep -qxiE "$1" <<< "$LABELS"; }
@@ -322,9 +332,9 @@ jobs:
           elif [[ "$RESULT" == "error" ]]; then
             REASON="the ABI check errored for this commit: re-run all jobs, or a maintainer adds patch or minor to accept it"
           else
-            REASON="no patch or minor label: a maintainer removed the verdict; add patch or minor"
+            REASON="no patch or minor label: add patch or minor"
           fi
-          DESC="ABI against ${BASE_REF}: ${RESULT}; ${REASON}"
+          DESC="ABI vs ${MB}: ${RESULT}; ${REASON}"
           { echo "state=${STATE}"; echo "desc=${DESC:0:140}"; } >> "$GITHUB_OUTPUT"
 
   label:
