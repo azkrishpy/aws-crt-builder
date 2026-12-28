@@ -143,10 +143,16 @@ jobs:
     steps:
       - name: Save the results
         timeout-minutes: 2
-        uses: awslabs/aws-crt-builder/.github/actions/pre-merge@main
-        with:
-          step: results
-          needs: ${{ toJSON(needs) }}
+        # The verdict run has a write token and reads this; the Checks run may not.
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          PR: ${{ github.event.pull_request.number }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PR_STATE: ${{ github.event.pull_request.state }}
+        run: |
+          mkdir -p "${RUNNER_TEMP}/results"
+          jq -n --argjson pr "$PR" --arg base "$BASE_REF" --arg state "$PR_STATE" --argjson needs "$NEEDS" \
+            '{pr: $pr, base: $base, state: $state, needs: $needs}' > "${RUNNER_TEMP}/results/results.json"
 
       - uses: actions/upload-artifact@v4
         timeout-minutes: 2

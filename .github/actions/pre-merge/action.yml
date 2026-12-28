@@ -3,10 +3,10 @@ description: 'One step of the pre-merge checks workflow. Each step is a script i
 
 inputs:
   step:
-    description: 'plan | fragment | results | pending | decide | publish'
+    description: 'plan | fragment | pending | decide | publish'
     required: true
   needs:
-    description: 'toJSON(needs) of the calling job. Read by results and publish.'
+    description: 'toJSON(needs) of the calling job. Read by publish.'
     required: false
     default: ''
 
@@ -60,7 +60,7 @@ runs:
         FORK: ${{ github.event.workflow_run.head_repository.full_name != github.repository }}
       run: |
         case "$STEP" in
-          plan | fragment | results | pending | decide | publish) ;;
+          plan | fragment | pending | decide | publish) ;;
           *) echo "::error::unknown pre-merge step '${STEP}'"; exit 1 ;;
         esac
         bash "${GITHUB_ACTION_PATH}/scripts/${STEP}.sh"
