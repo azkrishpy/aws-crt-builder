@@ -1,0 +1,66 @@
+name: 'Pre-merge step'
+description: 'One step of the pre-merge checks workflow. Each step is a script in scripts/ named after it; see the header of each script for what it reads and writes.'
+
+inputs:
+  step:
+    description: 'plan | fragment | results | pending | decide | publish'
+    required: true
+  needs:
+    description: 'toJSON(needs) of the calling job. Read by results and publish.'
+    required: false
+    default: ''
+
+outputs:
+  run_abi:
+    description: 'plan: true when the ABI check has to run.'
+    value: ${{ steps.run.outputs.run_abi }}
+  merge-base:
+    description: 'plan: the merge-base of the pull request, as a full commit id.'
+    value: ${{ steps.run.outputs.merge-base }}
+  write:
+    description: 'decide: false when the run must change nothing.'
+    value: ${{ steps.run.outputs.write }}
+  pr:
+    description: 'decide: the pull request number.'
+    value: ${{ steps.run.outputs.pr }}
+  add:
+    description: 'decide: the release label to add, if any.'
+    value: ${{ steps.run.outputs.add }}
+  remove:
+    description: 'decide: the release labels to remove, comma separated.'
+    value: ${{ steps.run.outputs.remove }}
+  state:
+    description: 'decide: the pre-merge/verdict state to post.'
+    value: ${{ steps.run.outputs.state }}
+  desc:
+    description: 'decide: the pre-merge/verdict description to post.'
+    value: ${{ steps.run.outputs.desc }}
+
+runs:
+  using: 'composite'
+  steps:
+    - id: run
+      shell: bash
+      env:
+        STEP: ${{ inputs.step }}
+        NEEDS: ${{ inputs.needs }}
+        GH_TOKEN: ${{ github.token }}
+        # The pull_request event.
+        PR: ${{ github.event.pull_request.number }}
+        PR_STATE: ${{ github.event.pull_request.state }}
+        BASE_REF: ${{ github.event.pull_request.base.ref }}
+        RUN_ATTEMPT: ${{ github.run_attempt }}
+        # The pull_request event's head, or the workflow_run event's.
+        HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.workflow_run.head_sha }}
+        # The workflow_run event: the Checks run this verdict is for.
+        HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
+        HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+        PRS: ${{ toJSON(github.event.workflow_run.pull_requests) }}
+        CHECKS_URL: ${{ github.event.workflow_run.html_url }}/attempts/${{ github.event.workflow_run.run_attempt }}
+        FORK: ${{ github.event.workflow_run.head_repository.full_name != github.repository }}
+      run: |
+        case "$STEP" in
+          plan | fragment | results | pending | decide | publish) ;;
+          *) echo "::error::unknown pre-merge step '${STEP}'"; exit 1 ;;
+        esac
+        bash "${GITHUB_ACTION_PATH}/scripts/${STEP}.sh"
